@@ -1,0 +1,179 @@
+#Packages
+library(ggplot2) 
+library(pbapply)
+#Sets random number
+set.seed(1000)
+
+#Constraints agreed on
+n_row <- 12; n_col <- 6; n_pass <- n_row * n_col
+
+#Random variables generated 
+r_luggage <- function(n, p = 0.87) qbinom(runif(n), 1, p)
+r_stow <- function(n, mu = 2, sigma = 0.75) pmax(0, round(qnorm(runif(n), mu, sigma)))
+r_elderly <- function(n, p = 0.10) qbinom(runif(n), 1, p)
+
+#Plane base generating population of 5000 people
+population <- data.frame(id = 1:5000, luggage = r_luggage(5000), elderly = r_elderly(5000))
+
+#Take random sample and assign seats
+plane_sample <- function(pop, n_pairs = 3) {
+  pass <- pop[sample(nrow(pop), n_pass), ] #Randomly pick 72 people from the population
+  seats <- expand.grid(row = 1:n_row, col = 1:n_col) #Lists all plane seats
+  seats <- seats[sample(n_pass), ] #Shuffles all 72 seats
+  #Give each passenger a seat
+  pass$row <- seats$row
+  pass$col <- seats$col
+  #Families - 2 passengers in columns 1-2 of few random rows
+  pass$family <- 0 #0 = not in a family
+  for (r in sample(n_row, n_pairs)) { #n_pairs random rows
+    pass$family[pass$row == r & pass$col %in% 1:2] <- r #Family id = the row number
+  }
+  pass
+}
+
+#Families board first, then elderly, then everyone else (by method constraint)
+priority <- function(pass, key) {
+  elderly <- pass$elderly == 1 #TRUE elderly
+  family  <- pass$family > 0 #TRUE family
+  key[elderly] <- -900 + runif(sum(elderly)) #Elderly ahead
+  key[family]  <- -1000 + pass$family[family]   #Families first and stay together
+  order(key) #Return passender index in boarding order
+}
+
+#Simulate one boarding
+simulate_boarding <- function(pass, ord, seat_delay = 2, elderly_slow = 1.5) {
+  n <- nrow(pass) #Number of passengers
+  pos <- rep(0, n); rem <- rep(0, n) #pos is aisle row of each person, rem is ticks left stowing
+  active <- rep(FALSE, n); seated <- rep(FALSE, n) #Active is in aisle, seated is done
+  aisle <- rep(0, n_row) #Aisle cells, 0 = empty or pass index
+  seat_occ <- matrix(FALSE, n_row, n_col) #Taken seats
+  next_in <- 1; tick <- 0 #Next person in line and the clock
+
+  #Extra time it takes when a passenger blocks the aisle at their row (stowing/wait for person sitting to move)
+  service <- function(i) {
+    r <- pass$row[i]; c0 <- pass$col[i]
+    #Seats between them and aisle (left column 1-3, right 4-6)
+    blockers <- if (c0 < 3) (c0 + 1):3 else if (c0 > 4) 4:(c0 - 1) else integer(0)
+    stow <- if (pass$luggage[i] == 1) r_stow(1) else 0 #Stow time if bin
+    if (pass$elderly[i] == 1) stow <- ceiling(stow * elderly_slow) #Elderly are slower
+    stow + sum(seat_occ[r, blockers]) * seat_delay #Delay for persons in the way
+  }
+  #Continue till all passengers are seated
+  while (!all(seated)) {
+    tick <- tick + 1 #One unit of time
+  
+    #Move people in line
+    act <- which(active & !seated)
+    act <- act[order(-pos[act])]
+    for (i in act) {
+      r <- pass$row[i] #Target row
+      if (pos[i] == r) { #At their row
+        if (rem[i] > 0) {
+          rem[i] <- rem[i] - 1 #Stowing/In line
+        } else {
+          aisle[r] <- 0 #Done
+          seated[i] <- TRUE #Seated
+          seat_occ[r, pass$col[i]] <- TRUE #Seat taken
+        }
+      } else if (aisle[pos[i] + 1] == 0) { #The next aisle cell is free
+        if (pos[i] > 0) aisle[pos[i]] <- 0 #Leave current aisle cell
+        pos[i] <- pos[i] + 1 #Step forward row
+        aisle[pos[i]] <- i #Occupy next cell
+        if (pos[i] == r) rem[i] <- service(i) #Arrived at row and blocking time
+      }
+    }
+    #Time to let the next person in, if first aisle cell is free
+    if (next_in <= n && head(aisle, 1) == 0) {
+      i <- ord[next_in] #Who is next in line
+      active <- replace(active, i, TRUE) #Now in plane
+      pos    <- replace(pos, i, 1) #At row 1
+      aisle  <- replace(aisle, 1, i) #In aisle cell 1
+      if (pass$row[i] == 1) rem <- replace(rem, i, service(i)) #Row 1 is their row
+      next_in <- next_in + 1 #Move line
+    }
+  }
+  tick #Total boarding time
+}
+
+#Run one simulation - boarding
+run_sim <- function(order_fun) {
+  pass <- plane_sample(population) #Fixed plane_sample
+  simulate_boarding(pass, order_fun(pass)) #order_fun decices boarding order (method 1,2,3)
+}
+
+#Run simulation N times
+run_sims <- function(N, order_fun, method_name, hist_breaks = 30) {
+  set.seed(67) #Methods all start from same random place
+  results_vec  <- pbreplicate(n = N, expr = {run_sim(order_fun)}) #N boarding times
+  results_mean <- mean(results_vec) #Average boarding time
+  results_sd   <- sd(results_vec) #Standard Deviation of boarding time
+  results_dist <- hist(results_vec, breaks = hist_breaks, main = paste0("Boarding Times with Method ", method_name), xlab = "Boarding Time", ylab = "Frequency")
+  list(times = results_vec, mean = results_mean, sd = results_sd, hist = results_dist) #Return as list
+}
+
+#Confidence Interval (95%) for Average Boarding Time
+ci <- function(x) {
+  m <- mean(x); se <- sd(x) / sqrt(length(x)) #Average and standard error
+  c(mean = m, lower = m - 1.96 * se, upper = m + 1.96 * se)
+}
+n_sims <- 1000 #Number of simulated flights per method
+
+#Method 1 - Completely Random
+#Random boarding order, families/elederly still go first
+order_random <- function(pass) priority(pass, runif(nrow(pass))) #Fixed, priority
+method_1 <- run_sims(n_sims, order_random, "1 (Random)")
+print(paste0("Method 1 Mean: ", round(method_1$mean, 2)))
+print(paste0("Method 1 Standard Deviation: ", round(method_1$sd, 2)))
+ci(method_1$times)
+
+#Method 2 - Back to Front Boarding 
+#Higher row numbers in back get lower keys, so they board first
+#Random orders people within row
+back_to_front <- function(pass)
+priority(pass, -pass$row + 0.5 * runif(nrow(pass)))
+method_2 <- run_sims(n_sims, back_to_front, "2 (Back-to-Front)")
+print(paste0("Method 2 Mean: ", round(method_2$mean, 2)))
+print(paste0("Method 2 Standard Deviation: ", round(method_2$sd, 2)))
+ci(method_2$times)
+
+#Method 3 - Window, Middle, Aisle
+#Groups = window seats (cols 1, 6), 2 = middle (cols 2, 5), 3 = aisle (cols 3, 4)
+order_wma <- function(pass) {
+  grp <- ifelse(pass$col %in% c(1, 6), 1, ifelse(pass$col %in% c(2, 5), 2, 3))
+  priority(pass, grp + 0.5 * runif(nrow(pass))) #Random orderings of people within a group
+}
+method_3 <- run_sims(n_sims, order_wma, "3 (Window-Middle-Aisle)")
+print(paste0("Method 3 Mean: ", round(method_3$mean, 2)))
+print(paste0("Method 3 Standard Deviation: ", round(method_3$sd, 2)))
+ci(method_3$times)
+
+
+
+#Simulation Study - Class Recommendations
+#Combine the three methods into one data frame for plotting
+long <- data.frame(
+  time = c(method_1$times, method_2$times, method_3$times),
+  method = rep(c("1 Random", "2 Back-to-Front", "3 Window-Middle-Aisle"),
+               each = n_sims)
+)
+
+#Figure 1: sanity check that the stow time generator looks right
+hist(r_stow(10000), main = "Simulated stow times", xlab = "Stow time (ticks)")
+
+#Figure 2: all three methods overlaid
+ggplot(long, aes(x = time, fill = method)) +
+  geom_histogram(aes(y = after_stat(density)), alpha = 0.5,
+                 position = "identity", bins = 30) +
+  labs(x = "Boarding time (ticks)", y = "Density", fill = "Method")
+
+#Figure 3: boxplot comparing methods
+ggplot(long, aes(x = method, y = time)) +
+  geom_boxplot() +
+  labs(x = "Method", y = "Boarding time (ticks)")
+
+#Figure 4: Q-Q plots, one per method (are the times roughly normal?)
+par(mfrow = c(1, 3))
+qqnorm(method_1$times, main = "Q-Q Method 1"); qqline(method_1$times)
+qqnorm(method_2$times, main = "Q-Q Method 2"); qqline(method_2$times)
+qqnorm(method_3$times, main = "Q-Q Method 3"); qqline(method_3$times)
+par(mfrow = c(1, 1))
