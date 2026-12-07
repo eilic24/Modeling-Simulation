@@ -9,7 +9,7 @@ editor: source
 
 ## Methods of Boarding a Plane
 
-Assume a plane with 12 rows, 6 seats per row, and 1 aisle down the middle of the plane like the one Steffen used in his experiment (https://arxiv.org/html/1108.5211v1#S4).
+Assume a plane with 12 rows, 6 seats per row, and 1 aisle down the middle of the plane like the one Steffen used in his experiment (https://arxiv.org/html/1108.5211v1).
 
 ### Ela
 **1) Completely random**

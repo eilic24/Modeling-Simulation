@@ -16,7 +16,7 @@ library(tidyverse)   # Used for data cleaning
 
 ```
 
-### Boarding Sorting Functions
+### Boarding Sorting Functions and Passenger Shuffle Time Function
 ```{r}
 # Determine the order in which the passengers enter the plane for Methods 4-5
 order_group <- function(full_df, group_num) {
@@ -37,21 +37,38 @@ order_steffen <- function(df) {
   return(ordered_df)
 }
 
+# The gamma distribution is right-skewed and can model waiting times
+passenger_shuffle_time <- function(n_block) {
+  if (n_block == 0) {
+    return(0)
+  } else {
+    return(ceiling(sum(rgamma(n = n_block, shape = 3, rate = 3/5))))   # mean = 5; sd = 2.9
+  }
+}
+
 ```
 
 ### Combined Prepare Function
 ```{r}
-prepare_func <- function(n_row, n_col, n_groups, sim_type) {
+prepare_func <- function(n_row, n_col, n_groups, pop_df, sim_type) {
   n_passengers <- n_row * n_col
-  target_seats <- 1:n_passengers
+  sample_df <- pop_df[sample(nrow(pop_df), n_passengers), ]
+  sample_df$sample_id <- 1:n_passengers
+  sample_df <- sample_df[, c("sample_id", setdiff(names(sample_df), "sample_id"))]
+  sample_df$pop_id <- NULL
   
-  # Each passenger has an assigned group and a seat that they will randomly choose. Let's say that 87% of passengers use the overhead bin.
+  # Each passenger has an assigned group and a seat that they will randomly choose.
   passengers <- data.frame(
-    id = sample(target_seats), 
-    target_seat = target_seats, 
+    id = sample_df$sample_id, 
+    target_seat = sample_df$sample_id, 
     target_row = c(rep(1:n_row, n_col)), 
-    overhead = rbinom(n = n_passengers, size = 1, prob = 0.87)
+    overhead = sample_df$overhead, 
+    overhead_time = sample_df$overhead_time
   )
+  
+  shuffle_idx <- sample(nrow(passengers))
+  cols_to_shuffle <- c("id", "overhead", "overhead_time")
+  passengers[cols_to_shuffle] <- passengers[shuffle_idx, cols_to_shuffle]
 
   # Grouping for Method 4
   if (sim_type == 4) {
@@ -70,10 +87,6 @@ prepare_func <- function(n_row, n_col, n_groups, sim_type) {
   
   # Method 6 (Steffen) doesn't split the passengers into groups
   }
-  
-  # Log-normal distribution is right-skewed
-  # curve(dlnorm(x, log(2), 0.6), from = 0, to = 10)
-  passengers$overhead_time <- ifelse(passengers$overhead == 1, ceiling(rlnorm(n = n_passengers, meanlog = log(2), sdlog = 0.6)), 0)
   
   # Relevant for all methods
   passengers <- passengers %>%
@@ -116,15 +129,6 @@ prepare_func <- function(n_row, n_col, n_groups, sim_type) {
 
 ### The Simulation Function
 ```{r}
-# The gamma distribution is right-skewed and can model waiting times
-passenger_shuffle_time <- function(n_block) {
-  if (n_block == 0) {
-    return(0)
-  } else {
-    return(ceiling(sum(rgamma(n = n_block, shape = 3, rate = 3/5))))   # mean = 5; sd = 2.9
-  }
-}
-
 # Function for boarding a group
 board_group <- function(group_order_df, plane_mat, time, n_row) {
 
@@ -201,14 +205,9 @@ board_group <- function(group_order_df, plane_mat, time, n_row) {
 ### Getting the Results (of one simulation)
 
 ```{r}
-run_one_sim <- function(sim_type) {
+run_one_sim <- function(sim_type, pop_df) {
   if (sim_type == 4 | sim_type == 5) {
-    prepare_func_output <- prepare_func(
-      n_row = 12, 
-      n_col = 6, 
-      n_groups = 3, 
-      sim_type = sim_type
-    )
+    prepare_func_output <- prepare_func(n_row = 12, n_col = 6, n_groups = 3, pop_df = pop_df, sim_type = sim_type)
     group_1_order <- prepare_func_output[[1]]
     group_2_order <- prepare_func_output[[2]]
     group_3_order <- prepare_func_output[[3]]
@@ -253,12 +252,7 @@ run_one_sim <- function(sim_type) {
     time_final <- board_group_3_results[[2]]
   
   } else {
-    prepare_func_output <- prepare_func(
-      n_row = 12, 
-      n_col = 6, 
-      n_groups = 1, 
-      sim_type = sim_type
-    )
+    prepare_func_output <- prepare_func(n_row = 12, n_col = 6, n_groups = 1, pop_df = pop_df, sim_type = sim_type)
     passengers_sorted <- prepare_func_output[[1]]
     n_row <- prepare_func_output[[2]]
     n_col <- prepare_func_output[[3]]
@@ -282,33 +276,71 @@ run_one_sim <- function(sim_type) {
 
 # Running the simulation with each method
 ```{r}
-run_many_sims <- function(N, sim_type, hist_breaks) {
+run_many_sims <- function(N, sim_type, hist_breaks, pop_df) {
   set.seed(67)   # Each method starts with the same random state
-  results_vec <- pbreplicate(n = N, expr = {run_one_sim(sim_type = sim_type)})
+  results_vec <- pbreplicate(n = N, expr = {run_one_sim(sim_type = sim_type, pop_df = pop_df)})
   results_mean <- mean(results_vec)
   results_sd <- sd(results_vec)
-  results_dist <- hist(results_vec, 
-                       breaks = hist_breaks, 
-                       main = paste0("Boarding Times with Method ", sim_type), 
-                       xlab = "Boarding Time", 
-                       ylab = "Frequency")
-  return(list(results_vec, results_mean, results_sd, results_dist))
+  return(list(results_vec, results_mean, results_sd))
 }
+
+# Generate a population of 5000 people
+pop_df <- data.frame(pop_id = 1:5000, overhead = rbinom(5000, 1, 0.87))
+  
+# Model the time that a passengers takes to stow their luggage in the overhead bin using the log-normal distribution
+# Log-normal distribution is right-skewed
+# curve(dlnorm(x, log(2), 0.6), from = 0, to = 10)
+pop_df$overhead_time <- ifelse(pop_df$overhead == 1, ceiling(rlnorm(n = 5000, meanlog = log(2), sdlog = 0.6)), 0)
 
 n_sims <- 1000
 hist_breaks <- 30
 num_dec <- 2
 
-method_4_results <- run_many_sims(N = n_sims, sim_type = 4, hist_breaks = hist_breaks)
+# Method 4 Results (Tiered Boarding)
+method_4_results <- run_many_sims(N = n_sims, sim_type = 4, hist_breaks = hist_breaks, pop_df = pop_df)
+hist(method_4_results[[1]], breaks = hist_breaks, main = "Boarding Times with Method 4 (Tiered Boarding)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 4 Mean: ", round(method_4_results[[2]], num_dec)))
 print(paste0("Method 4 Standard Deviation: ", round(method_4_results[[3]], num_dec)))
 
-method_5_results <- run_many_sims(N = n_sims, sim_type = 5, hist_breaks = hist_breaks)
+# Method 5 Results (Open Seating, Passengers Enter in Waves)
+method_5_results <- run_many_sims(N = n_sims, sim_type = 5, hist_breaks = hist_breaks, pop_df = pop_df)
+hist(method_5_results[[1]], breaks = hist_breaks, main = "Method 5 (Open Seating, Passengers Enter in Waves)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 5 Mean: ", round(method_5_results[[2]], num_dec)))
 print(paste0("Method 5 Standard Deviation: ", round(method_5_results[[3]], num_dec)))
 
-method_6_results <- run_many_sims(N = n_sims, sim_type = 6, hist_breaks = hist_breaks)
+# Method 6 Results (Steffen Method)
+method_6_results <- run_many_sims(N = n_sims, sim_type = 6, hist_breaks = hist_breaks, pop_df = pop_df)
+hist(method_6_results[[1]], breaks = hist_breaks, main = "Method 6 (Steffen Method)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 6 Mean: ", round(method_6_results[[2]], num_dec)))
 print(paste0("Method 6 Standard Deviation: ", round(method_6_results[[3]], num_dec)))
+
+# Combine all results
+all_results <- data.frame(
+  time = c(method_4_results[[1]], method_5_results[[1]], method_6_results[[1]]), 
+  method = rep(c("4 Tiered Boarding", "5 Open Seating, Passengers Enter in Waves", "6 Steffen Method"), each = n_sims)
+)
+
+results_table <- data.frame(
+  method = c("Tiered Boarding (Method 4)", "Open Seating, Passengers Enter in Waves (Method 5)", "Steffen Method (Method 6)"), 
+  mean = c(round(method_4_results[[2]], num_dec), round(method_5_results[[2]], num_dec), round(method_6_results[[2]], num_dec)), 
+  sd = c(round(method_4_results[[3]], num_dec), round(method_5_results[[3]], num_dec), round(method_6_results[[3]], num_dec))
+)
+
+# Plot of all three methods overlaid
+ggplot(all_results, aes(x = time, fill = method)) +
+  geom_histogram(aes(y = after_stat(density)), alpha = 0.5, position = "identity", bins = 30) +
+  labs(x = "Boarding Time (Ticks)", y = "Density", fill = "Method")
+
+# Boxplots of boarding times
+ggplot(all_results, aes(x = method, y = time)) +
+  geom_boxplot() +
+  labs(x = "Method", y = "Boarding time (Ticks)")
+
+# Check normality of all three methods
+par(mfrow = c(1, 3))
+qqnorm(method_4_results[[1]], main = "Q-Q Method 4"); qqline(method_4_results[[1]])
+qqnorm(method_5_results[[1]], main = "Q-Q Method 5"); qqline(method_5_results[[1]])
+qqnorm(method_6_results[[1]], main = "Q-Q Method 6"); qqline(method_6_results[[1]])
+par(mfrow = c(1, 1))
 
 ```
