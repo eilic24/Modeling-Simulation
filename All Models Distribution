@@ -1,0 +1,9 @@
+long <- data.frame(time = c(method_1$times, method_2$times, method_3$times, method_4_results[[1]], method_5_results[[1]], method_6_results[[1]]),
+  method = rep(c("1 Random", "2 Back-to-Front", "3 Window-Middle-Aisle", "4 Class Groups", "5 Random Groups", "6 Steffen"), each = n_sims))
+
+long$method <- factor(long$method, levels = unique(long$method))
+
+# Figure 2: all six methods overlaid (frequency)
+ggplot(long, aes(x = time, fill = method)) +
+  geom_histogram(alpha = 0.4, position = "identity", bins = 30) +
+  labs(x = "Boarding time (ticks)", y = "Frequency", fill = "Method")
