@@ -1,3 +1,4 @@
+
 #Packages
 library(ggplot2) 
 library(pbapply)
@@ -156,21 +157,3 @@ long <- data.frame(
   time = c(method_1$times, method_2$times, method_3$times),
   method = rep(c("1 Random", "2 Back-to-Front", "3 Window-Middle-Aisle"), each = n_sims)
 )
-
-#Figure 1: sanity check that the stow time generator looks right
-hist(r_stow(10000), main = "Simulated stow times", xlab = "Stow time (ticks)")
-
-#Figure 2: all three methods overlaid
-ggplot(long, aes(x = time, fill = method)) +
-  geom_histogram(aes(y = after_stat(density)), alpha = 0.5, position = "identity", bins = 30) +
-  labs(x = "Boarding time (ticks)", y = "Density", fill = "Method")
-
-#Figure 3: boxplot comparing methods
-ggplot(long, aes(x = method, y = time)) + geom_boxplot() + labs(x = "Method", y = "Boarding time (ticks)")
-
-#Figure 4: Q-Q plots, one per method (are the times roughly normal?)
-par(mfrow = c(1, 3))
-qqnorm(method_1$times, main = "Q-Q Method 1"); qqline(method_1$times)
-qqnorm(method_2$times, main = "Q-Q Method 2"); qqline(method_2$times)
-qqnorm(method_3$times, main = "Q-Q Method 3"); qqline(method_3$times)
-par(mfrow = c(1, 1))
