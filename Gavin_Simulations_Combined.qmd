@@ -8,30 +8,38 @@ format:
 editor: source
 ---
 
-### Importing libraries
+## Importing libraries
 ```{r}
-# `set.seed()` is called within `run_many_sims()` so that simulating each method starts with the same random state
 library(pbapply)     # Used for a version of `replicate()` that includes a progress indicator
 library(tidyverse)   # Used for data cleaning
 
 ```
 
-### Boarding Sorting Functions and Passenger Shuffle Time Function
+## Boarding Sorting Functions and Passenger Shuffle Time Function
 ```{r}
 # Determine the order in which the passengers enter the plane for Methods 4-5
 order_group <- function(full_df, group_num) {
-  group_df <- full_df %>% filter(group == group_num)
-  shuffled_idx <- sample(nrow(group_df))
-  group_order_df <- data.frame(
-    id = group_df$id[shuffled_idx], 
-    target_row = group_df$target_row[shuffled_idx], 
-    overhead_time = group_df$overhead_time[shuffled_idx], 
-    plane_mat_column = group_df$plane_mat_column[shuffled_idx]
-  )
+  if (group_num == 1) {
+    group_df <- subset(full_df, group == group_num)
+    group_order_df <- group_df[order(group_df$in_family), ]
+  } else {
+    group_df <- subset(full_df, group == group_num)
+    shuffled_idx <- sample(nrow(group_df))
+    group_order_df <- data.frame(
+      id = group_df$id[shuffled_idx], 
+      target_seat = group_df$target_seat[shuffled_idx], 
+      target_row = group_df$target_row[shuffled_idx], 
+      overhead_time = group_df$overhead_time[shuffled_idx], 
+      plane_mat_column = group_df$plane_mat_column[shuffled_idx], 
+      elderly = group_df$elderly[shuffled_idx], 
+      in_family = group_df$in_family[shuffled_idx]
+    )
+  }
   return(group_order_df)
 }
 
 # Passengers are sorted in reverse alphabetical order by seat type, then reverse numeric order by target row. This sorting is the Steffen method boarding order.
+# Families and the elderly having priority boarding is ignored for this boarding method.
 order_steffen <- function(df) {
   ordered_df <- df[order(-xtfrm(df$seat_type), -df$target_row), ]
   return(ordered_df)
@@ -48,7 +56,7 @@ passenger_shuffle_time <- function(n_block) {
 
 ```
 
-### Combined Prepare Function
+## Combined Prepare Function
 ```{r}
 prepare_func <- function(n_row, n_col, n_groups, pop_df, sim_type) {
   n_passengers <- n_row * n_col
@@ -63,27 +71,60 @@ prepare_func <- function(n_row, n_col, n_groups, pop_df, sim_type) {
     target_seat = sample_df$sample_id, 
     target_row = c(rep(1:n_row, n_col)), 
     overhead = sample_df$overhead, 
-    overhead_time = sample_df$overhead_time
+    overhead_time = sample_df$overhead_time, 
+    elderly = sample_df$elderly, 
+    in_family = 0
   )
   
+  # Shuffle where the passengers sit
+  # Target seat and target row are fixed, who sits in each sit is shuffled
   shuffle_idx <- sample(nrow(passengers))
-  cols_to_shuffle <- c("id", "overhead", "overhead_time")
+  cols_to_shuffle <- c("id", "overhead", "overhead_time", "elderly")
   passengers[cols_to_shuffle] <- passengers[shuffle_idx, cols_to_shuffle]
+  
+  # Each simulation has 3 families
+  n_families <- 3
+  
+  # Find rows in columns 1-2 where an elderly person isn't assigned
+  eligible_rows <- which(passengers$elderly[1:n_row] == 0 & passengers$elderly[(n_row + 1):(2 * n_row)] == 0)
+  
+  # Stop the run if there aren't enough eligible rows
+  if (length(eligible_rows) < n_families) {
+    stop(length(eligible_rows), " eligible rows for seating families together when ", n_families, " is needed.")
+  } else {
+    family_rows <- eligible_rows[sample.int(length(eligible_rows), n_families)] 
+  }
+  
+  # Assign three families (each family is 2 people (1 adult and 1 child)) to eligible rows in columns 1 and 2 such that families sit next to each other
+  passengers$in_family[family_rows] <- 1:n_families
+  passengers$in_family[family_rows + n_row] <- 1:n_families
 
   # Grouping for Method 4
   if (sim_type == 4) {
     passengers <- passengers %>%
     mutate(
       group = case_when(
-        target_row == 1 | target_row == 2 ~ 1,   # first class
-        target_row >= 3 & target_row <= 5 ~ 2,   # business class
-        TRUE ~ 3                                 # economy
+        in_family > 0 ~ 1,                       # Families board first
+        elderly == 1 ~ 2,                        # Elderly passengers board second
+        target_row == 1 | target_row == 2 ~ 3,   # First class
+        target_row >= 3 & target_row <= 5 ~ 4,   # Business class
+        TRUE ~ 5                                 # Economy
       )
     )
   
   # Grouping for Method 5  
   } else if (sim_type == 5) {
-    passengers$group <- sample(rep(1:n_groups, length.out = n_passengers))
+    passengers <- passengers %>%
+    mutate(
+      group = {
+        g <- rep(0, n_passengers)
+        g[g == 0 & in_family > 0] <- 1
+        g[g == 0 & elderly == 1] <- 2
+        remaining <- which(g == 0)
+        g[remaining] <- sample(rep(3:n_groups, length.out = length(remaining)))
+        g
+      }
+    )
   
   # Method 6 (Steffen) doesn't split the passengers into groups
   }
@@ -118,24 +159,32 @@ prepare_func <- function(n_row, n_col, n_groups, pop_df, sim_type) {
   
   # Function output depends on boarding method
   if (sim_type == 4 | sim_type == 5) {   # Methods 4 and 5
-    return(list((order_group(passengers, 1)), (order_group(passengers, 2)), (order_group(passengers, 3)), n_row, n_col))
+    return(list(
+      order_group(passengers, group_num = 1), 
+      order_group(passengers, group_num = 2), 
+      order_group(passengers, group_num = 3), 
+      order_group(passengers, group_num = 4), 
+      order_group(passengers, group_num = 5), 
+      n_row, 
+      n_col
+    ))
   
-  } else {               # Method 6 (Steffen)
+  } else {   # Method 6 (Steffen)
     return(list((order_steffen(passengers)), n_row, n_col))
   }
 }
 
 ```
 
-### The Simulation Function
+## The Simulation Function
 ```{r}
 # Function for boarding a group
 board_group <- function(group_order_df, plane_mat, time, n_row) {
 
   # Initializations
   next_person <- 1
-  in_aisle = rep(0, length.out = n_row)
-  wait = rep(-1, n_row)
+  in_aisle <- rep(0, length.out = n_row)
+  wait <- rep(-1, n_row)
   
   while (next_person <= nrow(group_order_df) || any(in_aisle > 0)) {
     time <- time + 1     # Increment the elapsed time
@@ -202,19 +251,20 @@ board_group <- function(group_order_df, plane_mat, time, n_row) {
 
 ```
 
-### Getting the Results (of one simulation)
-
+## Getting the Results (of one simulation)
 ```{r}
 run_one_sim <- function(sim_type, pop_df) {
   if (sim_type == 4 | sim_type == 5) {
-    prepare_func_output <- prepare_func(n_row = 12, n_col = 6, n_groups = 3, pop_df = pop_df, sim_type = sim_type)
+    prepare_func_output <- prepare_func(n_row = 12, n_col = 6, n_groups = 5, pop_df = pop_df, sim_type = sim_type)
     group_1_order <- prepare_func_output[[1]]
     group_2_order <- prepare_func_output[[2]]
     group_3_order <- prepare_func_output[[3]]
-    n_row <- prepare_func_output[[4]]
-    n_col <- prepare_func_output[[5]]
+    group_4_order <- prepare_func_output[[4]]
+    group_5_order <- prepare_func_output[[5]]
+    n_row <- prepare_func_output[[6]]
+    n_col <- prepare_func_output[[7]]
     
-    # Group 1 (First Class/Group A)
+    # Group 1 (Priority (Families))
     plane_mat_pre_group_1 <- matrix(0, nrow = n_row, ncol = n_col, byrow = TRUE)
     time_pre_group_1 <- 0
     
@@ -225,7 +275,7 @@ run_one_sim <- function(sim_type, pop_df) {
       n_row = n_row
     )
     
-    # Group 2 (Business Class/Group B)
+    # Group 2 (Priority (Elderly))
     plane_mat_pre_group_2 <- board_group_1_results[[1]]
     time_pre_group_2 <- board_group_1_results[[2]]
     
@@ -236,7 +286,7 @@ run_one_sim <- function(sim_type, pop_df) {
       n_row = n_row
     )
     
-    # Group 3 (Economy/Group C)
+    # Group 3 (First Class/Group A)
     plane_mat_pre_group_3 <- board_group_2_results[[1]]
     time_pre_group_3 <- board_group_2_results[[2]]
     
@@ -247,9 +297,31 @@ run_one_sim <- function(sim_type, pop_df) {
       n_row = n_row
     )
     
+    # Group 4 (Business Class/Group B)
+    plane_mat_pre_group_4 <- board_group_3_results[[1]]
+    time_pre_group_4 <- board_group_3_results[[2]]
+    
+    board_group_4_results <- board_group(
+      group_order_df = group_4_order, 
+      plane_mat = plane_mat_pre_group_4, 
+      time = time_pre_group_4, 
+      n_row = n_row
+    )
+    
+    # Group 5 (Economy/Group C)
+    plane_mat_pre_group_5 <- board_group_4_results[[1]]
+    time_pre_group_5 <- board_group_4_results[[2]]
+    
+    board_group_5_results <- board_group(
+      group_order_df = group_5_order, 
+      plane_mat = plane_mat_pre_group_5, 
+      time = time_pre_group_5, 
+      n_row = n_row
+    )
+    
     # Final
-    plane_mat_final <- board_group_3_results[[1]]
-    time_final <- board_group_3_results[[2]]
+    plane_mat_final <- board_group_5_results[[1]]
+    time_final <- board_group_5_results[[2]]
   
   } else {
     prepare_func_output <- prepare_func(n_row = 12, n_col = 6, n_groups = 1, pop_df = pop_df, sim_type = sim_type)
@@ -274,10 +346,9 @@ run_one_sim <- function(sim_type, pop_df) {
 
 ```
 
-# Running the simulation with each method
+## Running the simulation with each method
 ```{r}
-run_many_sims <- function(N, sim_type, hist_breaks, pop_df) {
-  set.seed(67)   # Each method starts with the same random state
+run_many_sims <- function(N, sim_type, pop_df) {
   results_vec <- pbreplicate(n = N, expr = {run_one_sim(sim_type = sim_type, pop_df = pop_df)})
   results_mean <- mean(results_vec)
   results_sd <- sd(results_vec)
@@ -285,7 +356,12 @@ run_many_sims <- function(N, sim_type, hist_breaks, pop_df) {
 }
 
 # Generate a population of 5000 people
-pop_df <- data.frame(pop_id = 1:5000, overhead = rbinom(5000, 1, 0.87))
+set.seed(67)
+pop_df <- data.frame(
+  pop_id = 1:5000, 
+  overhead = rbinom(5000, 1, 0.87), 
+  elderly = rbinom(5000, 1, 0.1)
+)
   
 # Model the time that a passengers takes to stow their luggage in the overhead bin using the log-normal distribution
 # Log-normal distribution is right-skewed
@@ -297,32 +373,32 @@ hist_breaks <- 30
 num_dec <- 2
 
 # Method 4 Results (Tiered Boarding)
-method_4_results <- run_many_sims(N = n_sims, sim_type = 4, hist_breaks = hist_breaks, pop_df = pop_df)
+method_4_results <- run_many_sims(N = n_sims, sim_type = 4, pop_df = pop_df)
 hist(method_4_results[[1]], breaks = hist_breaks, main = "Boarding Times with Method 4 (Tiered Boarding)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 4 Mean: ", round(method_4_results[[2]], num_dec)))
 print(paste0("Method 4 Standard Deviation: ", round(method_4_results[[3]], num_dec)))
 
 # Method 5 Results (Open Seating, Passengers Enter in Waves)
-method_5_results <- run_many_sims(N = n_sims, sim_type = 5, hist_breaks = hist_breaks, pop_df = pop_df)
+method_5_results <- run_many_sims(N = n_sims, sim_type = 5, pop_df = pop_df)
 hist(method_5_results[[1]], breaks = hist_breaks, main = "Method 5 (Open Seating, Passengers Enter in Waves)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 5 Mean: ", round(method_5_results[[2]], num_dec)))
 print(paste0("Method 5 Standard Deviation: ", round(method_5_results[[3]], num_dec)))
 
 # Method 6 Results (Steffen Method)
-method_6_results <- run_many_sims(N = n_sims, sim_type = 6, hist_breaks = hist_breaks, pop_df = pop_df)
+method_6_results <- run_many_sims(N = n_sims, sim_type = 6, pop_df = pop_df)
 hist(method_6_results[[1]], breaks = hist_breaks, main = "Method 6 (Steffen Method)", xlab = "Boarding Time", ylab = "Frequency")
 print(paste0("Method 6 Mean: ", round(method_6_results[[2]], num_dec)))
 print(paste0("Method 6 Standard Deviation: ", round(method_6_results[[3]], num_dec)))
 
 # Combine all results
 all_results <- data.frame(
-  time = c(method_4_results[[1]], method_5_results[[1]], method_6_results[[1]]), 
+  time = c(method_4_results[[1]], method_5_results[[1]], method_6_results[[1]]),
   method = rep(c("4 Tiered Boarding", "5 Open Seating, Passengers Enter in Waves", "6 Steffen Method"), each = n_sims)
 )
 
 results_table <- data.frame(
-  method = c("Tiered Boarding (Method 4)", "Open Seating, Passengers Enter in Waves (Method 5)", "Steffen Method (Method 6)"), 
-  mean = c(round(method_4_results[[2]], num_dec), round(method_5_results[[2]], num_dec), round(method_6_results[[2]], num_dec)), 
+  method = c("Tiered Boarding (Method 4)", "Open Seating, Passengers Enter in Waves (Method 5)", "Steffen Method (Method 6)"),
+  mean = c(round(method_4_results[[2]], num_dec), round(method_5_results[[2]], num_dec), round(method_6_results[[2]], num_dec)),
   sd = c(round(method_4_results[[3]], num_dec), round(method_5_results[[3]], num_dec), round(method_6_results[[3]], num_dec))
 )
 
@@ -342,5 +418,13 @@ qqnorm(method_4_results[[1]], main = "Q-Q Method 4"); qqline(method_4_results[[1
 qqnorm(method_5_results[[1]], main = "Q-Q Method 5"); qqline(method_5_results[[1]])
 qqnorm(method_6_results[[1]], main = "Q-Q Method 6"); qqline(method_6_results[[1]])
 par(mfrow = c(1, 1))
+
+# # Running the Steffen method with more simulations to check its normality
+# n_sims <- 10000
+# method_6_results <- run_many_sims(N = n_sims, sim_type = 6, pop_df = pop_df)
+# hist(method_6_results[[1]], breaks = hist_breaks, main = "Method 6 (Steffen Method)", xlab = "Boarding Time", ylab = "Frequency")
+# par(mfrow = c(1, 3))
+# qqnorm(method_6_results[[1]], main = "Q-Q Method 6"); qqline(method_6_results[[1]])
+# par(mfrow = c(1, 1))
 
 ```
